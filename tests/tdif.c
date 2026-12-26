@@ -45,7 +45,17 @@ static const char df_pre[] =
     "struct df_v3 { unsigned x, y, z; };\n"
     "static df_v3 threadIdx, blockIdx, blockDim = {1, 1, 1}, gridDim = {1, 1, 1};\n"
     "struct df_buf { unsigned char *p;\n"
-    "    template <class T> operator T *() const { return (T *)p; } };\n";
+    "    template <class T> operator T *() const { return (T *)p; } };\n"
+    "static inline unsigned __umulhi(unsigned a, unsigned b) {\n"
+    "    return (unsigned)(((unsigned long long)a * b) >> 32); }\n"
+    "static inline unsigned long long __umul64hi(unsigned long long a,\n"
+    "                                             unsigned long long b) {\n"
+    "    unsigned long long a0 = (unsigned)a, a1 = a >> 32;\n"
+    "    unsigned long long b0 = (unsigned)b, b1 = b >> 32;\n"
+    "    unsigned long long p00 = a0 * b0, p01 = a0 * b1;\n"
+    "    unsigned long long p10 = a1 * b0, p11 = a1 * b1;\n"
+    "    unsigned long long mid = (p00 >> 32) + (unsigned)p01 + (unsigned)p10;\n"
+    "    return p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32); }\n";
 
 static int df_gxx = -1;
 
@@ -109,24 +119,31 @@ static int df_wrap(const char *src, const char *krn, const char *args,
     return fclose(f) == 0;
 }
 
-static size_t df_host(const char *src, const char *krn, const char *args,
-                      unsigned char *out)
+/* Returns DF_HOST_OK with the bytes in out and *got set, DF_HOST_NOGXX when
+ * g++ is not installed (the leg is skipped), or DF_HOST_FAIL when g++ is there
+ * but the leg could not build or run. */
+#define DF_HOST_OK    0
+#define DF_HOST_NOGXX 1
+#define DF_HOST_FAIL  2
+
+static int df_host(const char *src, const char *krn, const char *args,
+                   unsigned char *out, size_t *got)
 {
     unsigned size;
-    size_t got;
     FILE *f;
 
     if (df_gxx < 0) df_gxx = th_run("g++ --version", obuf, TH_BUFSZ) == 0;
-    if (!df_gxx || !df_wrap(src, krn, args, &size)) return 0;
+    if (!df_gxx) return DF_HOST_NOGXX;
+    if (!df_wrap(src, krn, args, &size)) return DF_HOST_FAIL;
     if (th_run("g++ -O0 -w -ffp-contract=off build/dif_host.cpp -o " DF_HEXE,
-               obuf, TH_BUFSZ) != 0) return 0;
+               obuf, TH_BUFSZ) != 0) return DF_HOST_FAIL;
     remove("build/dif_host.bin");
-    if (th_run(DF_HEXE, obuf, TH_BUFSZ) != 0) return 0;
+    if (th_run(DF_HEXE, obuf, TH_BUFSZ) != 0) return DF_HOST_FAIL;
     f = fopen("build/dif_host.bin", "rb");
-    if (!f) return 0;
-    got = fread(out, 1, DF_MAX, f);
+    if (!f) return DF_HOST_FAIL;
+    *got = fread(out, 1, DF_MAX, f);
     fclose(f);
-    return got;
+    return DF_HOST_OK;
 }
 
 static int df_diff(const char *src, size_t want, const char *who)
@@ -154,8 +171,25 @@ static int df_all(const char *src, const char *krn, const char *args)
         if (got != want) { printf("  %s: no output at %s\n", src, df_cfg[c]); return 0; }
         if (!df_diff(src, want, df_cfg[c])) return 0;
     }
-    if (df_host(src, krn, args, df_got) == want && !df_diff(src, want, "from g++"))
-        return 0;
+    {
+        size_t hgot = 0;
+        int hr = df_host(src, krn, args, df_got, &hgot);
+
+        if (hr == DF_HOST_NOGXX) {
+            printf("  %s: g++ not installed, g++ leg skipped\n", src);
+            return 1;
+        }
+        if (hr != DF_HOST_OK) {
+            printf("  %s: g++ leg failed to build or run\n", src);
+            return 0;
+        }
+        if (hgot != want) {
+            printf("  %s: g++ leg wrote %u bytes, want %u\n", src,
+                   (unsigned)hgot, (unsigned)want);
+            return 0;
+        }
+        if (!df_diff(src, want, "from g++")) return 0;
+    }
     return 1;
 }
 

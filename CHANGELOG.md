@@ -282,6 +282,10 @@ Booth — Changelog
   and that compares with a NaN were wrong on the CPU, both fixed here
   (Zane Hambly, 2026-12-26)
 
+- #358: the `dif` tests fail when g++ cannot build a kernel, and skip that
+  check only when g++ is not installed
+  (Jay, 2026-12-26)
+
 ## Booth 0.6.1
 
 ### Backends
